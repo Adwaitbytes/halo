@@ -32,7 +32,7 @@ measured with `compare.py run` in the public `halo:hopper-1.3.0` image on a Moda
 python scripts/benchmarks/reference/compare.py measure mistral-small-4-tokenization-cpu16
 ```
 
-One node, no GPU work (a CPU row; measured on an H100 node), about null minutes from an empty scratch root.
+One node, no GPU work (a CPU row; measured on an H100 node), about 1.5 minutes from an empty scratch root.
 
 ## What it builds on
 
