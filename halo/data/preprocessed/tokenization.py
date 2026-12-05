@@ -107,6 +107,26 @@ def resolve_label_eos_token_ids(config: PreprocessingConfig, tokenizer: PreTrain
     return resolve_eos_token_ids(tokenizer, hf_config, generation_config)
 
 
+def _check_kept_rows(
+    original_len: int,
+    kept_len: int,
+    config: PreprocessingConfig,
+    split_name: str,
+    *,
+    stage: str,
+    cause: str,
+    context: str,
+) -> None:
+    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
+    if original_len > 0 and kept_len == 0:
+        raise ValueError(
+            f"Every example in the '{split_name}' split was dropped during {stage} "
+            f"({original_len} → 0). The usual cause is {cause}, not max_length={config.max_length}. "
+            f"Inspect one raw example against the config."
+        )
+    report_rejected_rows(original_len, kept_len, context)
+
+
 def _drop_rejected_rows(
     tokenized: Dataset,
     config: PreprocessingConfig,
@@ -116,7 +136,7 @@ def _drop_rejected_rows(
     cause: str,
     context: str,
 ) -> Dataset:
-    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
+    """The split without its rejection rows; see :func:`_check_kept_rows`."""
     original_len = len(tokenized)
     tokenized = coordinated_filter(
         tokenized,
@@ -124,16 +144,7 @@ def _drop_rejected_rows(
         desc=f"filtering {split_name}",
         num_proc=resolve_map_num_proc(config.num_proc),
     )
-    filtered_len = len(tokenized)
-
-    if original_len > 0 and filtered_len == 0:
-        raise ValueError(
-            f"Every example in the '{split_name}' split was dropped during {stage} "
-            f"({original_len} → 0). The usual cause is {cause}, not max_length={config.max_length}. "
-            f"Inspect one raw example against the config."
-        )
-
-    report_rejected_rows(original_len, filtered_len, context)
+    _check_kept_rows(original_len, len(tokenized), config, split_name, stage=stage, cause=cause, context=context)
     return tokenized
 
 
@@ -159,8 +170,8 @@ def _reject_fully_masked_labels(tokenized: Dataset, split_name: str) -> None:
 def _row_processor(
     config: PreprocessingConfig, tokenizer: PreTrainedTokenizer, eos_token_ids: frozenset[int] | None
 ) -> tuple[Callable, bool]:
-    """The tokenizing map and whether it takes batches: raw text encodes a batch in one tokenizer call. A packed raw-text
-    artifact leaves the overflow to the strategy."""
+    """The tokenizing map and whether it takes batches: raw text encodes a batch in one tokenizer call and drops its
+    empty documents itself. A packed raw-text artifact leaves the overflow to the strategy and its mask to the packer."""
     if config.mode == "text":
         processor = build_text_batch_processor(
             tokenizer=tokenizer,
@@ -168,6 +179,7 @@ def _row_processor(
             text_field=config.text_field,
             append_eos=config.append_eos,
             truncate=not config.pack_sequences,
+            attention_mask=not config.pack_sequences,
         )
         return processor, True
     processor = build_chat_row_processor(
@@ -248,17 +260,19 @@ def tokenize_dataset(
         # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
         remove_columns=list(dataset.column_names),
     )
-    tokenized = _drop_rejected_rows(
-        tokenized,
-        config,
-        split_name,
-        stage="tokenization",
-        cause=(
+    rejection = {
+        "stage": "tokenization",
+        "cause": (
             "a wrong field name (check conversation_field / text_field) or an "
             "assistant_message_template that does not match the rendered assistant turn"
         ),
-        context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
-    )
+        "context": f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
+    }
+    if batched:
+        # The batch map dropped its empty documents itself.
+        _check_kept_rows(len(dataset), len(tokenized), config, split_name, **rejection)
+    else:
+        tokenized = _drop_rejected_rows(tokenized, config, split_name, **rejection)
     tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)
     return tokenized

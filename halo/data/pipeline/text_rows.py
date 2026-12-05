@@ -196,26 +196,19 @@ def build_text_batch_processor(
     text_field: str = "text",
     append_eos: bool = True,
     truncate: bool = True,
+    attention_mask: bool = True,
 ) -> Callable[[dict[str, list]], dict[str, list]]:
-    """:func:`build_text_row_processor` over a batch: one tokenizer call encodes every document of the batch, row for
-    row the same ids, with the same rejection row for empty text."""
+    """:func:`build_text_row_processor` over a batch, one tokenizer call per batch: the same ids row for row, with an
+    empty document dropped in the map rather than kept as a rejection row for a later filter. ``attention_mask=False``
+    leaves out the all-ones mask a packed bake drops anyway."""
     eos_id = tokenizer.eos_token_id
-    rejected = build_rejection_row()
 
     def process_batch(batch: dict[str, list]) -> dict[str, list]:
-        texts = batch[text_field]
-        kept = [i for i, text in enumerate(texts) if isinstance(text, str) and text]
-        encoded = (
-            tokenizer([texts[i] for i in kept], add_special_tokens=False, truncation=False)["input_ids"]
-            if kept
-            else []
-        )
-        input_ids = [rejected["input_ids"]] * len(texts)
-        attention_mask = [rejected["attention_mask"]] * len(texts)
-        for i, ids in zip(kept, encoded, strict=True):
-            ids = _close_text_ids(ids, eos_id, max_length, append_eos, truncate)
-            input_ids[i] = ids
-            attention_mask[i] = [1] * len(ids)
-        return {"input_ids": input_ids, "attention_mask": attention_mask}
+        texts = [text for text in batch[text_field] if isinstance(text, str) and text]
+        encoded = tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"] if texts else []
+        input_ids = [_close_text_ids(ids, eos_id, max_length, append_eos, truncate) for ids in encoded]
+        if not attention_mask:
+            return {"input_ids": input_ids}
+        return {"input_ids": input_ids, "attention_mask": [[1] * len(ids) for ids in input_ids]}
 
     return process_batch
