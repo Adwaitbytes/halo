@@ -152,6 +152,21 @@ def build_chat_row_processor(
     return process_row
 
 
+def _close_text_ids(
+    ids: list[int], eos_id: int | None, max_length: int, append_eos: bool, truncate: bool
+) -> list[int]:
+    """One document's ids with the trailing EOS that keeps packed boundaries, the last slot kept for it when truncating
+    so an at/over-max_length document keeps its EOS."""
+    add_eos = append_eos and eos_id is not None
+    if truncate:
+        cap = max_length - 1 if add_eos else max_length
+        if len(ids) > cap:
+            ids = ids[:cap]
+    if add_eos:
+        ids = ids + [eos_id]
+    return ids
+
+
 def build_text_row_processor(
     tokenizer: PreTrainedTokenizer,
     max_length: int,
@@ -169,14 +184,38 @@ def build_text_row_processor(
         if not isinstance(text, str) or not text:
             return build_rejection_row()
         ids = tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"]
-        add_eos = append_eos and eos_id is not None
-        # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
-        if truncate:
-            cap = max_length - 1 if add_eos else max_length
-            if len(ids) > cap:
-                ids = ids[:cap]
-        if add_eos:
-            ids = ids + [eos_id]
+        ids = _close_text_ids(ids, eos_id, max_length, append_eos, truncate)
         return {"input_ids": ids, "attention_mask": [1] * len(ids)}
 
     return process_row
+
+
+def build_text_batch_processor(
+    tokenizer: PreTrainedTokenizer,
+    max_length: int,
+    text_field: str = "text",
+    append_eos: bool = True,
+    truncate: bool = True,
+) -> Callable[[dict[str, list]], dict[str, list]]:
+    """:func:`build_text_row_processor` over a batch: one tokenizer call encodes every document of the batch, row for
+    row the same ids, with the same rejection row for empty text."""
+    eos_id = tokenizer.eos_token_id
+    rejected = build_rejection_row()
+
+    def process_batch(batch: dict[str, list]) -> dict[str, list]:
+        texts = batch[text_field]
+        kept = [i for i, text in enumerate(texts) if isinstance(text, str) and text]
+        encoded = (
+            tokenizer([texts[i] for i in kept], add_special_tokens=False, truncation=False)["input_ids"]
+            if kept
+            else []
+        )
+        input_ids = [rejected["input_ids"]] * len(texts)
+        attention_mask = [rejected["attention_mask"]] * len(texts)
+        for i, ids in zip(kept, encoded, strict=True):
+            ids = _close_text_ids(ids, eos_id, max_length, append_eos, truncate)
+            input_ids[i] = ids
+            attention_mask[i] = [1] * len(ids)
+        return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+    return process_batch
