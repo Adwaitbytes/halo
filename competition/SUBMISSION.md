@@ -1,45 +1,48 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-nemotron
+- Model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+- Category (optimization tracks): tokenization
+- Reference row (optimization tracks): nemotron-3.5-lightning-tokenization-cpu16
+- Best-use tracks: modal
+- Team lead: @Adwaitbytes
+- Branch of the public fork that holds the final code: opt-nemotron
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Halo's raw-text bake called the tokenizer once per document and then ran a second full pass, a row filter, only to
+drop empty documents. The text map now takes batches: a fast tokenizer whose Rust backend carries no truncation or
+padding of its own encodes the batch with `encode_batch_fast`, skipping the offsets and masks `__call__` builds and
+discards; any other tokenizer is still called once per document. Empty documents are dropped inside the map, so the
+filter pass is gone, and a packed bake no longer builds the `attention_mask` its packer removes. The token ids are
+unchanged, and every model's raw-text bake takes the change.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+3,934,142.9 → 6,248,397.5 text-tokens/s, text-tokens per second over the whole pinned text sample, on 16 pinned CPUs. Reference row `nemotron-3.5-lightning-tokenization-cpu16`,
+measured with `compare.py run` in the public `halo:hopper-1.3.0` image on a Modal H100 node with 16 CPUs,
+3 repeats per side, base and head interleaved; the batch digests match the base commit.
+- whole sample: 3,934,142.9 → 6,248,397.5 text-tokens/s
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/benchmarks/reference/compare.py measure nemotron-3.5-lightning-tokenization-cpu16
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+One node, no GPU work (a CPU row; measured on an H100 node), about 1.48 minutes from an empty scratch root.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing beyond Halo and the `tokenizers` library's own `encode_batch_fast`.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Covers `--mode text`; chat and VLM bakes keep their row maps. A tokenizer without a Rust backend, or one whose backend
+truncates or pads, takes the per-document call and gains only the dropped filter pass and mask.
 
 ## Acknowledgment
-
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
