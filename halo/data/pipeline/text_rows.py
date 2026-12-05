@@ -190,6 +190,16 @@ def build_text_row_processor(
     return process_row
 
 
+def _batch_encoder(tokenizer: PreTrainedTokenizer) -> Callable[[list[str]], list[list[int]]]:
+    """Encodes documents without special tokens or truncation. A fast tokenizer whose Rust backend carries no
+    truncation or padding of its own encodes in Rust directly, skipping the offsets and masks ``__call__`` builds:
+    the same ids, as ``__call__`` runs the same backend with both cleared."""
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is not None and backend.truncation is None and backend.padding is None:
+        return lambda texts: [encoding.ids for encoding in backend.encode_batch_fast(texts, add_special_tokens=False)]
+    return lambda texts: tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
+
+
 def build_text_batch_processor(
     tokenizer: PreTrainedTokenizer,
     max_length: int,
@@ -202,10 +212,11 @@ def build_text_batch_processor(
     empty document dropped in the map rather than kept as a rejection row for a later filter. ``attention_mask=False``
     leaves out the all-ones mask a packed bake drops anyway."""
     eos_id = tokenizer.eos_token_id
+    encode = _batch_encoder(tokenizer)
 
     def process_batch(batch: dict[str, list]) -> dict[str, list]:
         texts = [text for text in batch[text_field] if isinstance(text, str) and text]
-        encoded = tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"] if texts else []
+        encoded = encode(texts) if texts else []
         input_ids = [_close_text_ids(ids, eos_id, max_length, append_eos, truncate) for ids in encoded]
         if not attention_mask:
             return {"input_ids": input_ids}
