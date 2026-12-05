@@ -192,12 +192,13 @@ def build_text_row_processor(
 
 def _batch_encoder(tokenizer: PreTrainedTokenizer) -> Callable[[list[str]], list[list[int]]]:
     """Encodes documents without special tokens or truncation. A fast tokenizer whose Rust backend carries no
-    truncation or padding of its own encodes in Rust directly, skipping the offsets and masks ``__call__`` builds:
-    the same ids, as ``__call__`` runs the same backend with both cleared."""
+    truncation or padding of its own encodes the batch in Rust directly, skipping the offsets and masks ``__call__``
+    builds: the same ids, as ``__call__`` runs the same backend with both cleared. Any other tokenizer is called once
+    per document, as the row processor calls it."""
     backend = getattr(tokenizer, "backend_tokenizer", None)
     if backend is not None and backend.truncation is None and backend.padding is None:
         return lambda texts: [encoding.ids for encoding in backend.encode_batch_fast(texts, add_special_tokens=False)]
-    return lambda texts: tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
+    return lambda texts: [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in texts]
 
 
 def build_text_batch_processor(
