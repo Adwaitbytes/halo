@@ -97,7 +97,7 @@ class Wire:
     def attach(self, client: WeightSyncClientBase) -> WeightSyncClientBase:
         self.client = client
         client._start_engine_update = self._begin
-        client._broadcast_chunk = self._send
+        client._dispatch_chunk = self._send
         client._finish_engine_update = self._end
         client._lift_pause = lambda timeout, context: None
         return client
@@ -109,6 +109,7 @@ class Wire:
         if self.fail_on_send:
             raise ConnectionError("server died mid-flush")
         self.chunks.append(list(named_params) if self.retain else [(name, None) for name, _ in named_params])
+        return lambda: None
 
     def _end(self, tail):
         try:

@@ -112,6 +112,8 @@ class WeightSyncGroup(UpdateStream):
 
     def abort_weight_update(self) -> None:
         self.drain_param_buffer()
+        # Unconfirmed, the chunk still counts against the servers, which are marked unusable below.
+        self._in_flight = None
         if not self._update_open:
             return
         self._update_open = False
@@ -318,7 +320,7 @@ class WeightSyncGroup(UpdateStream):
         self._require_all(self._run_on_members(lambda member: member.open_update_session()), "reopen its session")
         return lost
 
-    def _broadcast_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> None:
+    def _dispatch_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> Callable[[], None]:
         """Declare ``chunk`` on every server and broadcast it once. From the first declare on a failure is global. The
         send runs on its own thread, as a server that refused its declare would otherwise leave the trainer blocked in
         a broadcast that cannot finish until its deadline."""
@@ -328,9 +330,16 @@ class WeightSyncGroup(UpdateStream):
             for member in self._members:
                 declared.append(member.declare_chunk(chunk, final))
             sent = AsyncCall(partial(self._send_on_leader, chunk), name="the group's broadcast")
-            wait_for_calls([*declared, sent], timeout=CHUNK_SYNC_TIMEOUT_S)
         except BaseException as e:
             self._fail_group(e, declared)
+
+        def confirm() -> None:
+            try:
+                wait_for_calls([*declared, sent], timeout=CHUNK_SYNC_TIMEOUT_S)
+            except BaseException as e:
+                self._fail_group(e, declared)
+
+        return confirm
 
     def _send_on_leader(self, chunk: list[tuple[str, torch.Tensor]]) -> None:
         device = self.leader.sync_device

@@ -28,6 +28,7 @@ from halo.weight_sync.clients import base as client_base
 from halo.weight_sync.clients import sglang as sglang_client
 from halo.weight_sync.clients import vllm as vllm_client
 from halo.weight_sync.clients.base import WeightSyncClientBase
+from halo.weight_sync.clients.server_calls import AsyncCall
 from halo.weight_sync.clients.sglang import SGLangWeightSyncClient
 from halo.weight_sync.clients.vllm import VLLMWeightSyncClient
 from halo.weight_sync.transport import rendezvous
@@ -38,6 +39,8 @@ GOLDEN_PATH = Path(__file__).with_suffix(".json")
 # Small enough that the dense and MoE payloads stream in several chunks.
 CHUNK_BYTES = 4096
 DEVICE = "cpu"
+# A declaration the fake engine answers at once; past it the record would race the reply.
+_DECLARATION_SETTLE_S = 30.0
 # A request's retry policy is spelled as the fields it sets away from these.
 _RETRY_DEFAULTS = Retry()
 _RETRY_FIELDS = tuple(inspect.signature(Retry).parameters)
@@ -293,10 +296,18 @@ class _RequestRecorder:
     def __init__(self):
         self.calls: list[_Call] = []
         self._lock = threading.Lock()
+        self._declarations: list[AsyncCall] = []
 
     @contextmanager
-    def recording(self) -> Iterator[None]:
+    def recording(self, declaration_route: str) -> Iterator[None]:
         send = requests.Session.request
+        start = AsyncCall.__init__
+
+        def tracked(call, fn, name="server call"):
+            start(call, fn, name)
+            if name == declaration_route:
+                with self._lock:
+                    self._declarations.append(call)
 
         def recorded(session, method, url, **kwargs):
             retry = session.get_adapter(url).max_retries
@@ -309,8 +320,17 @@ class _RequestRecorder:
             headers = {**(kwargs.pop("headers", None) or {}), CALL_ID_HEADER: call_id}
             return send(session, method, url, headers=headers, **kwargs)
 
-        with patch.object(requests.Session, "request", recorded):
+        with patch.object(requests.Session, "request", recorded), patch.object(AsyncCall, "__init__", tracked):
             yield
+
+    def settle_declarations(self) -> None:
+        """Join every chunk declaration a step put on the wire, so its request lands in that step's record: past the
+        first chunk the client awaits a declaration only at the next one, and the fake engine answers each at once."""
+        with self._lock:
+            pending, self._declarations = self._declarations, []
+        for call in pending:
+            if call.join(_DECLARATION_SETTLE_S).is_alive():
+                raise RuntimeError(f"the fake engine never answered {call.name} within {_DECLARATION_SETTLE_S:.0f}s")
 
 
 def _normalized(value, server: FakeEngineServer):
@@ -463,7 +483,7 @@ def scenario_record(engine_key: str, scenario: Scenario) -> list[dict]:
     scenario.script(engine, server)
     record = []
     try:
-        with driver.process(transport), recorder.recording():
+        with driver.process(transport), recorder.recording(engine.declaration_route):
             for step in scenario.steps:
                 first_call, first_event = len(recorder.calls), len(transport.events)
                 try:
@@ -471,6 +491,7 @@ def scenario_record(engine_key: str, scenario: Scenario) -> list[dict]:
                     outcome = "ok"
                 except Exception as error:
                     outcome = type(error).__name__
+                recorder.settle_declarations()
                 calls = range(first_call, len(recorder.calls))
                 record.append(
                     {

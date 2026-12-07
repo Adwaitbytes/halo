@@ -84,7 +84,7 @@ def _assert_sglang_holds_its_sources(*, through_group: bool) -> None:
     # The copies into the arena run on the stager's stream, held back as the send stream used to be.
     client._stager._stream = torch.cuda.Stream(device=device)
     group = WeightSyncGroup([client], nodes=["node"], group_port=0, group_host=None)
-    send = group._broadcast_chunk if through_group else client._broadcast_chunk
+    send = group._dispatch_chunk if through_group else client._dispatch_chunk
     sources = _sources(device)
     expected = [source.clone() for source in sources]
     sent: list[torch.Tensor] = []
@@ -94,7 +94,7 @@ def _assert_sglang_holds_its_sources(*, through_group: bool) -> None:
         mock.patch.object(sglang_module.dist, "broadcast", lambda tensor, src, group: sent.append(tensor.clone())),
         mock.patch.object(client, "request", return_value=None),
     ):
-        send([(f"p{i}", s) for i, s in enumerate(sources)], final=False)
+        send([(f"p{i}", s) for i, s in enumerate(sources)], final=False)()
         del sources
         _overwrites = _refill_freed_blocks(device)
         client.release_send_buffers()

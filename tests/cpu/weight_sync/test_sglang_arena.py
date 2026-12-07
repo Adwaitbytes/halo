@@ -123,7 +123,7 @@ def test_a_chunks_sends_are_settled_two_chunks_later_not_before_the_next_declara
     monkeypatch.setattr(sglang_module.dist, "broadcast", lambda tensor, src, group: broadcasts.append(tensor.clone()))
     chunks = [[(f"w{index}", torch.full((3,), float(index), dtype=torch.bfloat16))] for index in range(3)]
 
-    client._broadcast_chunk(chunks[0], final=False)
+    client._dispatch_chunk(chunks[0], final=False)()
     first = client._inflight[-1]
     assert isinstance(first, _FakeEvent) and first.stream is client._send_stream, (
         "the chunk's event must be recorded on the send stream"
@@ -132,11 +132,11 @@ def test_a_chunks_sends_are_settled_two_chunks_later_not_before_the_next_declara
     assert settled == [], "the first chunk's sends were waited for before anything else was declared"
     arena = client._stager.staged_bytes
 
-    client._broadcast_chunk(chunks[1], final=False)
+    client._dispatch_chunk(chunks[1], final=False)()
     assert settled == [], "the second chunk's declaration waited on the first chunk's sends"
     assert client._stager.staged_bytes == arena, "a chunk that fits must reuse the arena"
 
-    client._broadcast_chunk(chunks[2], final=False)
+    client._dispatch_chunk(chunks[2], final=False)()
     assert settled == [(first, _DRAIN_DEADLINE)], "the third chunk did not settle the first chunk's sends"
     assert [tensor.tolist() for tensor in broadcasts] == [[0.0] * 3, [1.0] * 3, [2.0] * 3], (
         "broadcasts must carry each chunk's values in declared order"
@@ -159,7 +159,7 @@ def test_a_chunk_that_fails_mid_upload_drains_the_stream_and_aborts_on_deadline(
     client._inflight.append(previous)  # the previous chunk, still in flight on the same peer
 
     with pytest.raises(RuntimeError, match="did not complete"):
-        client._broadcast_chunk([("w", torch.ones(3, dtype=torch.bfloat16))], final=False)
+        client._dispatch_chunk([("w", torch.ones(3, dtype=torch.bfloat16))], final=False)()
 
     assert aborted == [client._transport[0]], "the failure path did not abort the weight-update group"
     assert client._aborted and not client._inflight
@@ -187,7 +187,7 @@ def test_a_drain_deadline_on_the_failure_path_still_reports_the_engines_own_erro
     monkeypatch.setattr(sglang_module, "bounded_stream_sync", _expired([]))
 
     with pytest.raises(RuntimeError, match="refused the declared shapes") as excinfo:
-        client._broadcast_chunk([("w", torch.ones(3, dtype=torch.bfloat16))], final=False)
+        client._dispatch_chunk([("w", torch.ones(3, dtype=torch.bfloat16))], final=False)()
     assert "/update_weights_from_distributed" in str(excinfo.value), "the failing engine route is not named"
     assert client._aborted, "the deadline must still have aborted the group"
 

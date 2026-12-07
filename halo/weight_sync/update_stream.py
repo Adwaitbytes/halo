@@ -3,7 +3,7 @@ buffer and the open, send and close of an update, over the engine steps a subcla
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import torch
 
@@ -32,8 +32,9 @@ class UpdateStream(ABC):
         """Quiesce the engine(s) and open their update; a failure leaves nothing paused and the sync replayable."""
 
     @abstractmethod
-    def _broadcast_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> None:
-        """Declare and broadcast one chunk, returning once the engine(s) have it; ``final`` marks the last."""
+    def _dispatch_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> Callable[[], None]:
+        """Declare and broadcast one chunk without waiting for the engine(s); returns the wait for them to have it,
+        which raises as a failed chunk does. ``final`` marks the last."""
 
     @abstractmethod
     def _finish_engine_update(self, tail: list[tuple[str, torch.Tensor]]) -> None:
@@ -121,6 +122,8 @@ class UpdateStream(ABC):
                 f"arrives on its own, so this update cannot be closed as complete."
             )
         self._open_update()
+        # A chunk before the tail that failed failed mid-stream: it raises here, before the close could end the update.
+        self._confirm_in_flight()
         self._close_update(self._param_buffer)
         self.drain_param_buffer()  # only once the tail landed
         # A later failure before the next open concerns an engine this sync finished with.
@@ -133,6 +136,8 @@ class UpdateStream(ABC):
         self._update_open = False
         # Non-zero means the engine is partly rewritten.
         self._chunks_sent = 0
+        # The wait for the engine(s) to have the chunk last put on the wire, while it is unconfirmed.
+        self._in_flight: Callable[[], None] | None = None
         self._snapshot_event: torch.cuda.Event | None = None
 
     def _open_update(self) -> None:
@@ -146,13 +151,32 @@ class UpdateStream(ABC):
         self._update_open = True
 
     def _transmit_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool = False) -> None:
-        """Put one chunk on the wire, counting it and disowning the engine when it fails mid-update."""
+        """Put one chunk on the wire, counting it once the engine has it and disowning the engine when it fails
+        mid-update. Past the first chunk the engine's answer is awaited only before the next declare, so the trainer
+        gathers and snapshots the next chunk while the engine loads this one. The first chunk is confirmed at once,
+        as a failure there leaves the sync replayable and the replay re-sends the buffer, which must still hold it."""
+        self._confirm_in_flight()
         if not chunk:
             return
         try:
-            self._broadcast_chunk(chunk, final)
+            confirm = self._dispatch_chunk(chunk, final)
         except BaseException:
             # Marked before the close's finally would resume the engine.
+            if self._chunks_sent:
+                self._mark_unusable()
+            raise
+        self._in_flight = confirm
+        if final or not self._chunks_sent:
+            self._confirm_in_flight()
+
+    def _confirm_in_flight(self) -> None:
+        """Wait for the engine(s) to have the chunk last put on the wire, if one is unconfirmed."""
+        confirm, self._in_flight = self._in_flight, None
+        if confirm is None:
+            return
+        try:
+            confirm()
+        except BaseException:
             if self._chunks_sent:
                 self._mark_unusable()
             raise

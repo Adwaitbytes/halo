@@ -269,8 +269,11 @@ def test_a_mid_stream_abort_leaves_the_engine_paused_and_refuses_the_next_sync(s
     assert client._chunks_sent == 1 and server.update_open, "nothing was streamed — the test is vacuous"
 
     server.status["/update_weights"] = 500
+    # Past the first chunk the engine's answer is awaited at the next declare or before the close, where its 500 raises.
+    client.update_named_param("c", torch.zeros(512, dtype=torch.bfloat16))
     with pytest.raises(requests.exceptions.HTTPError, match="500"):
-        client.update_named_param("c", torch.zeros(512, dtype=torch.bfloat16))
+        client.finish_weight_update()
+    assert server.count("POST /update_weights") == 2, "a chunk was declared past the one the engine rejected"
     client.abort_weight_update()
 
     assert server.count("POST /resume") == 0, "an engine holding a half-written model was resumed"

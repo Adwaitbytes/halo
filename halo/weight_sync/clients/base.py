@@ -668,6 +668,8 @@ class WeightSyncClientBase(UpdateStream, ABC):
         out there is no state to return to, so the engine stays paused (:meth:`_mark_unusable`)."""
         self.drain_param_buffer()
         self.release_chunk_staging()
+        # Unconfirmed, the chunk still counts against the engine, which is marked unusable below.
+        self._in_flight = None
         if not self._update_open:
             return
         if self.can_replay_sync:
@@ -833,15 +835,21 @@ class WeightSyncClientBase(UpdateStream, ABC):
         except Exception as e:  # a paused server wedges later rollouts, but so does raising
             logger.warning(f"Failed to resume paused {self.BACKEND_NAME} server {context}: {e}")
 
-    def _broadcast_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> None:
-        """Declare and broadcast one chunk, returning once the engine has it; ``final`` marks the last."""
+    def _dispatch_chunk(self, chunk: list[tuple[str, torch.Tensor]], final: bool) -> Callable[[], None]:
         self.prepare_chunk_send(chunk)
         declared = self.declare_chunk(chunk, final)
         try:
             self.send_chunk(chunk)
-            declared.wait(timeout=CHUNK_SYNC_TIMEOUT_S)
         except Exception as e:
             self._fail_chunk(e, declared)
+
+        def confirm() -> None:
+            try:
+                declared.wait(timeout=CHUNK_SYNC_TIMEOUT_S)
+            except Exception as e:
+                self._fail_chunk(e, declared)
+
+        return confirm
 
     def _raise_if_server_failed(self, error: Exception, server_call: AsyncCall, hint: str = "") -> None:
         """Raise ``error`` naming the server's own failure, which sits on an unjoined thread, when it recorded one."""

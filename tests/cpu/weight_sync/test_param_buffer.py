@@ -181,7 +181,7 @@ def test_sglang_declares_one_request_per_chunk(monkeypatch):
     client = offline_client(SGLangWeightSyncClient)
     declares: list[list[str]] = []
     client._start_engine_update = lambda: None
-    client._broadcast_chunk = lambda chunk, final: declares.append([name for name, _ in chunk])
+    client._dispatch_chunk = lambda chunk, final: declares.append([name for name, _ in chunk]) or (lambda: None)
     client._lift_pause = lambda timeout, context: None
     client._end_update_session = lambda: None
 
