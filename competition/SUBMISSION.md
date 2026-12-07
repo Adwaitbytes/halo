@@ -5,38 +5,58 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-gpt-oss
+- Model: unsloth/gpt-oss-20b-BF16
+- Category (optimization tracks): weight-sync
+- Reference row (optimization tracks): gpt-oss-20b-weight-sync-ep2
+- Best-use tracks: modal
+- Team lead: @Adwaitbytes
+- Branch of the public fork that holds the final code: ws-sync
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+The trainer pushes its weights to vLLM in chunks. For each chunk it waited for the engine to load it before it
+gathered and snapshotted the next one, so the two sides took turns. In `halo/weight_sync/update_stream.py`, past the
+first chunk the trainer now waits for a chunk's answer only right before the next declare or the close. The engine
+loads chunk k while the trainer stages chunk k+1.
+
+At most one chunk is unconfirmed, and the engine sees the same requests in the same order. The first chunk is still confirmed at once, so a failed first chunk stays
+replayable, and a later failure still leaves the engine paused and refused, as before. The vLLM and SGLang clients and
+the multi-server group share the change.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Measured on the row `gpt-oss-20b-weight-sync-ep2` on 3x H200: a fresh vLLM 0.32.0 server on GPU 0 per launch and the
+EP=2 trainer on GPUs 1-2. Each side ran 3 interleaved launches of 20 steps at seed 42, scored by `rl_metrics.py --sync`
+and `compare.py rl`.
+
+- steps 3 to 20: 1.22 syncs/s at the base, 1.54 with the change, a gain of 1.263. Seconds per sync, launch by launch:
+  base 0.819, 0.826, 0.812; head 0.633, 0.649, 0.651.
+
+Every check passed on every repeat: workload, reward, logprob_gap, generation_length. A push profile on 3x H100 put the
+full push at 0.706 s and 0.712 s at the base and 0.563 s and 0.555 s with the change. There an unchanged push left
+served log-probs bit-identical on both sides.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+torchrun --nproc_per_node=2 scripts/training/grpo/online.py scripts/benchmarks/reference/configs/gpt-oss-20b-online-grpo-ep2.yaml --output_dir=<empty dir> --attn_implementation=flex_attention
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+3 GPUs of one H200 node: a fresh vLLM server on GPU 0 for each launch, started as the row's notes in
+`scripts/benchmarks/reference/rows.yaml` give it, and the trainer on GPUs 1-2. A launch takes about 5 minutes.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing beyond Halo itself.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+The gain is the time the trainer sat idle while the engine loaded each chunk, so it shrinks with fewer chunks or a
+short engine load. The engine's own load runs in the vLLM image and is untouched. At most one chunk is in
+flight, so the push holds no more memory than before. A later chunk's failure now surfaces at the next declare or
+before the close, with the same outcome as before. Timed on vLLM with one server on one node; the SGLang client and
+the multi-server group take the same path and pass the CPU suite but were not timed.
 
 ## Acknowledgment
 
