@@ -24,6 +24,11 @@ At most one chunk is unconfirmed, and the engine sees the same requests in the s
 replayable, and a later failure still leaves the engine paused and refused, as before. The vLLM and SGLang clients and
 the multi-server group share the change.
 
+For the Modal track, `human-docs/modal.md` gains a recipe for online GRPO on Modal, which it did not have: the
+trainer image with the vLLM image's packages in a virtual environment of their own, the server on GPU 0 and the
+trainer on the rest of one node. A run of it on 2x H100 trained Qwen3-4B on GSM8K for 8 steps, with every weight push
+accepted by the server.
+
 ## Result
 
 Measured on the row `gpt-oss-20b-weight-sync-ep2` on 3x H200: a fresh vLLM 0.32.0 server on GPU 0 per launch and the

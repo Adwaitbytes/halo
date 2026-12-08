@@ -300,10 +300,157 @@ modal run train_halo_modal.py::train_multinode
 
 ## Online and environmental GRPO
 
-These methods need a rollout server beside the trainer, in its own container
-from the vLLM or SGLang image, and this page has no Modal recipe for one. Run
-them on your own machine. Hugging Face Jobs has a recipe for online GRPO that
-starts the server and the trainer as two jobs
+These methods need a vLLM rollout server beside the trainer. On Modal both can
+run in one container on one node: the trainer image gains the vLLM image's
+packages in a virtual environment of their own, so neither side imports the
+other's builds of torch or flash-attn, and the weight push goes over NVLink.
+The server runs on GPU 0 and the trainer on the rest.
+
+Save `online_grpo_modal.py`:
+
+```python
+import os
+import subprocess
+import time
+import urllib.request
+
+import modal
+
+HALO = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+VLLM = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+VLLM_SITE = "/opt/vllm/lib/python3.12/site-packages"
+
+# The trainer image with the vLLM image's packages in a virtual environment of their own, so neither side imports
+# the other's builds of torch or flash-attn.
+image = (
+    modal.Image.from_registry(HALO)
+    .dockerfile_commands(
+        [
+            "RUN python3 -m venv --without-pip /opt/vllm",
+            f"COPY --from={VLLM} /usr/local/lib/python3.12/dist-packages {VLLM_SITE}",
+            f"COPY --from={VLLM} /opt/vllm_patches /opt/vllm_patches",
+            f"COPY --from={VLLM} /opt/nccl_compat /opt/nccl_compat",
+        ]
+    )
+    .env({"HF_HOME": "/mnt/halo/hf", "HF_DATASETS_CACHE": "/mnt/halo/hf/datasets"})
+)
+volume = modal.Volume.from_name("halo-volume", create_if_missing=True)
+app = modal.App("halo-online-grpo", image=image)
+
+# Both sides stay on this node: the weight-sync group forms over loopback and the broadcast over NVLink.
+NCCL_ENV = {"NCCL_IB_DISABLE": "1", "NCCL_NET": "Socket", "NCCL_SOCKET_IFNAME": "lo", "VLLM_GROUP_HOST": "127.0.0.1"}
+SERVER_ENV = {
+    "PYTHONPATH": "/opt/vllm_patches:/opt/nccl_compat",
+    "VLLM_NCCL_SO_PATH": f"{VLLM_SITE}/nvidia/nccl/lib/libnccl.so.2",
+    "VLLM_USE_V2_MODEL_RUNNER": "1",
+    "VLLM_SERVER_DEV_MODE": "1",
+    "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0",
+}
+
+
+def start_vllm(model: str, gpu: str) -> subprocess.Popen:
+    # The trainer image's PYTHONPATH and LD_LIBRARY_PATH point at its own builds, so the server drops both, and it
+    # runs from /tmp so that no halo package from the working directory shadows the image's NCCL compat shim.
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "LD_LIBRARY_PATH")}
+    env |= SERVER_ENV | NCCL_ENV | {"CUDA_VISIBLE_DEVICES": gpu}
+    return subprocess.Popen(
+        [
+            "/opt/vllm/bin/python",
+            "-m",
+            "vllm.entrypoints.cli.main",
+            "serve",
+            model,
+            "--port",
+            "8000",
+            "--dtype",
+            "auto",
+            "--weight-transfer-config",
+            '{"backend": "nccl"}',
+            "--return-tokens-as-token-ids",
+            "--logprobs-mode",
+            "processed_logprobs",
+            "--enable-prefix-caching",
+        ],
+        env=env,
+        cwd="/tmp",
+    )
+
+
+def wait_healthy(server: subprocess.Popen, timeout_s: float = 1200) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError(f"vLLM server exited with {server.returncode}")
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            pass
+        time.sleep(5)
+    raise TimeoutError(f"vLLM server not healthy after {timeout_s:.0f}s")
+
+
+@app.function(
+    gpu="H100:2",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=4 * 3600,
+)
+def online_grpo() -> int:
+    config = "examples/grpo/online/qwen3/online-grpo-qwen3-4b-smoke.yaml"
+    server = start_vllm("Qwen/Qwen3-4B-Instruct-2507", gpu="0")
+    try:
+        wait_healthy(server)
+        trainer = subprocess.run(
+            [
+                "torchrun",
+                "--nproc_per_node=1",
+                "scripts/training/grpo/online.py",
+                config,
+                "--vllm_server_host=127.0.0.1",
+                "--vllm_server_port=8000",
+                # The smoke config's 128 tokens end most answers before their \boxed{}, which leaves every reward
+                # at 0. With room to answer, Qwen3-4B solves most of GSM8K, so a group of 8 rather than 4 is what
+                # leaves some groups with a wrong answer for the advantage to tell apart.
+                "--max_completion_length=512",
+                "--num_generations=8",
+                "--per_device_train_batch_size=8",
+                "--max_steps=8",
+                "--output_dir=/mnt/halo/checkpoints/online-grpo-qwen3-4b-" + time.strftime("%Y%m%d-%H%M%S"),
+            ],
+            cwd="/workspace",
+            env={**os.environ, **NCCL_ENV, "CUDA_VISIBLE_DEVICES": "1"},
+        )
+    finally:
+        server.terminate()
+        server.wait(timeout=120)
+    volume.commit()
+    return trainer.returncode
+```
+
+Run it with:
+
+```bash
+modal run online_grpo_modal.py::online_grpo
+```
+
+The first run copies both images into one; later runs start from the cached
+image. Three things the server needs and the function gives it:
+
+- the vLLM image's own environment: `PYTHONPATH` with its patches and NCCL
+  shim, and `VLLM_SERVER_DEV_MODE=1` for the weight-sync routes
+  ([the routes](../agent-docs/infrastructure/rollout-servers.md#vllm) ↗);
+- no `PYTHONPATH` or `LD_LIBRARY_PATH` from the trainer image, which point at
+  the trainer's builds;
+- a working directory outside `/workspace`, so that `python -m` does not put
+  Halo's `halo` package ahead of the server's NCCL shim, which would fail to
+  read the trainer's NCCL id.
+
+For a larger model, request more GPUs, keep the server on GPU 0 and raise
+`--nproc_per_node` to the trainer's GPU count. Gpt-oss on Hopper also needs
+`--attn_implementation=flex_attention`. Hugging Face Jobs runs the server
+and the trainer as two jobs instead
 ([Online GRPO in a network group](huggingface-jobs.md#online-grpo-in-a-network-group)).
 
 ## Checkpoints on the Volume
