@@ -11,8 +11,10 @@ from halo.kernels.lowp.block_fp8 import SCALE_SUFFIX
 from halo.weight_sync.transport.packed_broadcast import PACKED_BUFFER_BYTES
 
 # Read once at import. The forwarding rank holds this plus the largest tensor, which is a chunk of its own; each
-# chunk costs one engine round trip, so a larger budget trades memory for fewer.
-WEIGHT_SYNC_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", PACKED_BUFFER_BYTES >> 20) << 20
+# chunk costs one engine round trip, so a larger budget trades memory for fewer. Twice the packed buffer: with the
+# engine's answer awaited only before the next declare, the round trips are what is left between the engine's loads,
+# and halving them took a gpt-oss-20b push from 0.58 s to 0.48 s on 3x H100, where 4 GiB gained nothing more.
+WEIGHT_SYNC_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", (2 * PACKED_BUFFER_BYTES) >> 20) << 20
 
 # A block-FP8 weight and its scale are one co-load group of two, found by dtype and name, as the engine re-derives a
 # layer's kernel tensors only once both have landed.

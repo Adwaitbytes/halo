@@ -94,7 +94,7 @@ layerwise-reload phase); N × `/update_weights_from_distributed` inside a `/begi
 `/end_weight_update` session between `/pause_generation` and `/continue_generation` on SGLang. The
 forwarding rank stages one chunk on its sync GPU, not the model (~800 GB at 400B): packed, double-
 buffered buffers on vLLM, typed chunks on SGLang, each the size of its chunk. A chunk is cut before
-`HALO_WEIGHT_SYNC_CHUNK_MB` (1 GiB) is exceeded, and a larger tensor rides alone. Past the first chunk,
+`HALO_WEIGHT_SYNC_CHUNK_MB` (2 GiB) is exceeded, and a larger tensor rides alone. Past the first chunk,
 the engine's answer to a chunk is awaited only before the next declare or the close, so the forwarding rank
 gathers and snapshots the next chunk while the engine loads the last; one chunk at most is unconfirmed, and the
 engine sees the same sequence of requests. The first is confirmed at once, as a failure there leaves the sync
