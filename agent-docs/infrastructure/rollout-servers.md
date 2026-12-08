@@ -1103,7 +1103,7 @@ client over EFA (measured on vLLM 0.26.0), 80 GB/s through the SGLang client (me
 its one HTTP round trip per chunk and rises with `HALO_WEIGHT_SYNC_CHUNK_MB`
 (73 GB/s at 8 GiB, measured on vLLM 0.26.0); the SGLang client's by the fabric. Within one node, the
 engine's load of each chunk sets the vLLM client's rate, and the trainer gathers and stages the next chunk
-under it: gpt-oss-20b at EP=2 (41.8 GB) syncs in 0.65 s into one vLLM 0.32.0 server, median of three
+under it: gpt-oss-20b at EP=2 (41.8 GB) syncs in 0.55 s into one vLLM 0.32.0 server in 2 GiB chunks, median of three
 launches of `gpt-oss-20b-weight-sync-ep2` on 3× H200.
 
 ## Checking a server

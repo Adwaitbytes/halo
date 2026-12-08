@@ -31,7 +31,7 @@ track: "opt-gpt-oss"
 partner_tracks: [modal]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Weight push to vLLM overlaps the engine's load of each chunk with staging the next"
+title: "Weight push to vLLM overlaps the engine's load of each chunk with staging the next, in half as many chunks"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
 description: >-
@@ -41,7 +41,9 @@ description: >-
   engine loads chunk k while the trainer stages chunk k+1. At most one chunk is unconfirmed and the engine sees the
   same requests in the same order. The first chunk is still confirmed at once, so a failed first chunk stays
   replayable, and a later failure still leaves the engine paused and refused, as before. The vLLM and SGLang clients
-  and the multi-server group share the change.
+  and the multi-server group share the change. With the loads overlapped, the round trip each chunk costs is what is
+  left between them, so halo/weight_sync/chunking.py doubles the default chunk budget to 2 GiB: gpt-oss-20b at EP=2
+  goes out in 26 chunks instead of 52, for one more GiB held on the forwarding rank at its peak.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -79,11 +81,11 @@ result:
   unit: syncs/s
   repeats: 3
   seed: 42
-  baseline: 1.22
-  value: 1.54
+  baseline: 1.2
+  value: 1.81
   conditions: 'reference row gpt-oss-20b-weight-sync-ep2 (scripts/benchmarks/reference/rows.yaml), 20 steps on 3 GPUs, each
-    launch scored by rl_metrics.py, 3 interleaved repeats per side, base d18283633f241412d888c2d9a3c3858698be38bd, gain 1.2626
-    (+26.26%): the geometric mean of the speedups of the 1 points both sides fit, a point within noise counted as 1.0 (none).
+    launch scored by rl_metrics.py, 3 interleaved repeats per side, base d18283633f241412d888c2d9a3c3858698be38bd, gain 1.5036
+    (+50.36%): the geometric mean of the speedups of the 1 points both sides fit, a point within noise counted as 1.0 (none).
     Not measured: none. Checks passed on every repeat: workload, reward, logprob_gap, generation_length.'
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
@@ -91,8 +93,8 @@ result:
   # and 128k.
   points:
   - label: steps 3 to 20
-    baseline: 1.22
-    value: 1.54
+    baseline: 1.2
+    value: 1.81
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -180,13 +182,17 @@ artifacts:
 agents:
 - {name: "Claude Code", model: "claude-opus-5-5"}
 notes: >-
-  Seconds per sync, launch by launch: base 0.819, 0.826, 0.812; head 0.633, 0.649, 0.651. Each launch ran on a fresh
+  Seconds per sync, launch by launch: base 0.832, 0.835, 0.783; head 0.566, 0.553, 0.530 (head commit 094fdc55; the
+  later commits change only tests, docs and this folder). Each launch ran on a fresh
   vLLM 0.32.0 server as the row's notes give it, with --attn_implementation=flex_attention on both sides for Hopper.
   A push profile on 3x H100 (the same server and trainer layout, 8 pushes a side, two rounds) put the full push at
   0.706 s and 0.712 s at the base and 0.563 s and 0.555 s with the change; there the trainer spent 0.49 s and then
   0.33 s blocked on the engine's answers, and an unchanged push left served log-probs bit-identical on both sides.
+  A chunk-budget sweep in that layout, with the overlap on: 0.576 s at 1 GiB (52 chunks), 0.496 s and 0.477 s at
+  2 GiB (26), 0.506 s at 4 GiB (11); a second 1 GiB round ran at 1.022 s on a container where every phase, the HTTP
+  declares included, was about twice as slow, and is not counted.
   The row's exact-push test (tests/gpu/trainers/grpo/test_weight_push_exact.py --family gpt_oss --backend vllm
-  --ep-size 2, HALO_TEST_PUSH_EXACT_FRESH=1) passed every check on the head commit on 3x H200, with gpt-oss loaded on
+  --ep-size 2, HALO_TEST_PUSH_EXACT_FRESH=1) passed every check on the head commit (094fdc55) on 3x H200, with gpt-oss loaded on
   flex_attention for Hopper: an unchanged push differed from the served log-probs by 0.0 at every position.
 limitations: >-
   The gain is the time the trainer sat idle while the engine loaded each chunk, so it shrinks with fewer chunks or a
