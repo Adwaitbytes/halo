@@ -26,7 +26,7 @@ measured with `compare.py run` in the public `halo:hopper-1.3.0` image on a Moda
 3 repeats per side, base and head interleaved; the batch digests match the base commit.
 - whole sample: 3,649,352.8 → 5,767,021.7 text-tokens/s
 
-The same commit also speeds up the whole bake that this tokenize stage is part of. On the track's data-processing row `qwen3-4b-data-processing-cpu16` (prepare_dataset.py --mode text --pack_sequences over the same 100,000 rows: tokenize, pack and write, judged by input rows per second), measured the same way: 3,602.3 → 5,386.8 rows/s, a gain of 1.495, with the inputs, batch digests, cold launches and whole launch checks passing on every repeat. The kit's result is `competition/results/qwen3-4b-data-processing-cpu16/result.json`; it was measured at head d60ba852, which holds the same code as this branch.
+The same commit also speeds up the whole bake that this tokenize stage is part of. On the track's data-processing row `qwen3-4b-data-processing-cpu16` (prepare_dataset.py --mode text --pack_sequences over the same 100,000 rows: tokenize, pack and write, judged by input rows per second), measured the same way: from 3,602.3 to 5,386.8 rows/s, a gain of 1.495, with the inputs, batch digests, cold launches and whole launch checks passing on every repeat. The kit's result is `competition/results/qwen3-4b-data-processing-cpu16/result.json`; it was measured at head d60ba852, which holds the same code as this branch.
 
 ## How to reproduce
 
