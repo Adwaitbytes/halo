@@ -194,10 +194,10 @@ def test_sglang_declares_one_request_per_chunk(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"), [(None, PACKED_BUFFER_BYTES), ("2048", 2 * 2**30), ("0", PACKED_BUFFER_BYTES)]
+    ("value", "expected"), [(None, 2 * PACKED_BUFFER_BYTES), ("1024", 2**30), ("0", 2 * PACKED_BUFFER_BYTES)]
 )
 def test_the_chunk_budget_is_read_once_from_the_env_in_megabytes(monkeypatch, value, expected):
-    """The default is the transport's own packed buffer, the size a chunk is re-packed into on the way out.
+    """The default is twice the transport's packed buffer, halving the engine round trips a push pays.
     Read in a fresh interpreter, since the module latches it."""
     if value is None:
         monkeypatch.delenv("HALO_WEIGHT_SYNC_CHUNK_MB", raising=False)
