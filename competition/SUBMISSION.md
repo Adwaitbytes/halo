@@ -27,7 +27,10 @@ the multi-server group share the change.
 For the Modal track, `human-docs/modal.md` gains a recipe for online GRPO on Modal, which it did not have: the
 trainer image with the vLLM image's packages in a virtual environment of their own, the server on GPU 0 and the
 trainer on the rest of one node. A run of it on 2x H100 trained Qwen3-4B on GSM8K for 8 steps, with every weight push
-accepted by the server.
+accepted by the server. White Circle's own pull request for the same layout, whitecircle/halo#447, came out on Dec 7,
+while this one was being built. This recipe was written separately and adds a check theirs lacks: with the smoke config
+as shipped, every completion is clipped, so reward and gradient stay at 0. The run here uses longer completions and 8
+generations per prompt, and takes a real gradient step (loss 0.404, grad_norm 8.31).
 
 ## Result
 
