@@ -62,4 +62,4 @@ the multi-server group take the same path and pass the CPU suite but were not ti
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Adwaitbytes, 2026-12-08
