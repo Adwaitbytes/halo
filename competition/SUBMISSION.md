@@ -31,6 +31,9 @@ accepted by the server. White Circle's own pull request for the same layout, whi
 while this one was being built. This recipe was written separately and adds a check theirs lacks: with the smoke config
 as shipped, every completion is clipped, so reward and gradient stay at 0. The run here uses longer completions and 8
 generations per prompt, and takes a real gradient step (loss 0.404, grad_norm 8.31).
+The guide also gains a section on running the reference benchmarks on Modal: a short app that runs `compare.py`
+unchanged in the trainer image, one container per row, which is how the tokenization rows of this work's other entries
+were measured.
 
 ## Result
 

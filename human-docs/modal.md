@@ -453,6 +453,64 @@ For a larger model, request more GPUs, keep the server on GPU 0 and raise
 and the trainer as two jobs instead
 ([Online GRPO in a network group](huggingface-jobs.md#online-grpo-in-a-network-group)).
 
+## Reference benchmarks on Modal
+
+The reference benchmarks (`scripts/benchmarks/reference/compare.py`) run on Modal unchanged, inside the trainer
+image, from a git checkout that holds your `base_commit`. `compare.py run` builds the base side from that commit
+itself, so the checkout goes up with its `.git` directory. This app runs one row per container and scores it:
+
+```python
+# reference_modal.py
+import subprocess
+
+import modal
+
+CHECKOUT = "/checkout"
+image = (
+    modal.Image.from_registry("public.ecr.aws/whitecircle/halo:hopper-1.3.0")
+    .env({"HF_HOME": "/cache/hf", "REF_ROOT": "/cache/reference", "PYTHONPATH": CHECKOUT})
+    .add_local_dir(".", CHECKOUT)  # run from the root of your checkout, .git included
+)
+cache = modal.Volume.from_name("halo-reference", create_if_missing=True)
+app = modal.App("halo-reference", image=image)
+
+
+@app.function(gpu="H100", cpu=16.0, memory=65536, timeout=3600, volumes={"/cache": cache})
+def compare(row: str, base: str, repeats: int = 3) -> str:
+    # The checkout is owned by another user inside the container; git refuses it without this.
+    subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=True)
+    out = []
+    for args in (["data", row], ["run", row, "--base", base, "--repeats", str(repeats)],
+                 ["report", f"/cache/reference/results/{row}"]):
+        p = subprocess.run(["python", "scripts/benchmarks/reference/compare.py", *args],
+                           cwd=CHECKOUT, capture_output=True, text=True)
+        cache.commit()
+        out.append(f"$ compare.py {' '.join(args)} (exit {p.returncode})\n{(p.stdout + p.stderr)[-6000:]}")
+    return "\n\n".join(out)
+
+
+@app.local_entrypoint()
+def main(rows: str, base: str, repeats: int = 3):
+    for result in compare.map(rows.split(","), kwargs={"base": base, "repeats": repeats}):
+        print(result)
+```
+
+```bash
+modal run reference_modal.py --rows qwen3-4b-tokenization-cpu16,gemma4-26b-a4b-tokenization-cpu16 --base <base_commit>
+```
+
+`compare.map` gives each row its own container, so rows run side by side. `cpu=16.0` reserves the 16 CPUs a `-cpu16`
+row pins; a tokenization row uses no GPU, and the H100 is the node these rows were measured on. The Volume keeps the model files, the row data
+and the launches, so a second run starts from the cache, and `modal volume get halo-reference /reference/results` brings
+the `result.json` files home for the manifest. This is how the six `*-tokenization-cpu16` rows of the competition
+tracks were measured, one H100 container each, at 3 repeats per side.
+
+A row whose launcher is `compose` (the `rl` and `weight-sync` rows) is scored from launches you run by hand, as its
+notes in `compare.py show <row>` give them, and needs the vLLM server beside the trainer: build its container as
+[Online and environmental GRPO](#online-and-environmental-grpo) does, start a fresh server for each launch, and score
+each launch with the base checkout's `rl_metrics.py`. `gpt-oss-20b-weight-sync-ep2` was measured this way on
+`H200:3`, the server on GPU 0 and the trainer on GPUs 1 and 2.
+
 ## Checkpoints on the Volume
 
 List and download them with:
