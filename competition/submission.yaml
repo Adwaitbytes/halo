@@ -108,7 +108,7 @@ optimization:
   dataset: "openai/gsm8k"
   subset: "main"
   dataset_reason: "The reference row trains online GRPO on GSM8K; the metric is the weight push each step, which no dataset changes."
-  post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
+  post: "https://x.com/AdwaitKeshari/status/2130347261788139916"          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
 # ------------------------------------------------------------------------------------------------------------
