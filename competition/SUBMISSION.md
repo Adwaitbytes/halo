@@ -45,4 +45,4 @@ truncates or pads, takes the per-document call and gains only the dropped filter
 
 ## Acknowledgment
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Adwaitbytes, 2026-12-08
