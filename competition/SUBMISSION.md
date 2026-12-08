@@ -26,6 +26,8 @@ measured with `compare.py run` in the public `halo:hopper-1.3.0` image on a Moda
 3 repeats per side, base and head interleaved; the batch digests match the base commit.
 - whole sample: 3,323,851.2 → 6,025,845.8 text-tokens/s
 
+The same commit also speeds up the whole bake that this tokenize stage is part of. On the track's data-processing row `gemma4-26b-a4b-data-processing-cpu16` (prepare_dataset.py --mode text --pack_sequences over the same 100,000 rows: tokenize, pack and write, judged by input rows per second), measured the same way: 2,980.3 → 5,229.0 rows/s, a gain of 1.755, with the inputs, batch digests, cold launches and whole launch checks passing on every repeat. The kit's result is `competition/results/gemma4-26b-a4b-data-processing-cpu16/result.json`; it was measured at head d60ba852, which holds the same code as this branch.
+
 ## How to reproduce
 
 ```bash
