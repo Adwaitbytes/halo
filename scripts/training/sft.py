@@ -6,6 +6,7 @@ import logging
 from trl import SFTConfig
 
 from halo.callbacks.generate_examples import GenerateExamplesCallback
+from halo.callbacks.graphed_decoder import GraphedDecoderCallback
 from halo.callbacks.mtp import MtpAcceptanceGate
 from halo.callbacks.token_mix_checkpoint import TokenMixCheckpointCallback
 from halo.config_validation import reject_non_default_args
@@ -512,6 +513,7 @@ def main():
         packed_rows=_packs_rows(sft_config, metadata),
         multimodal_rows=is_vlm,
     )
+    callbacks.append(GraphedDecoderCallback())
     if token_run:
         callbacks.append(TokenMixCheckpointCallback(token_mix.fingerprint()))
     if args.gates_mtp_acceptance:
