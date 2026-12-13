@@ -31,10 +31,10 @@ track: "opt-hf"
 partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "A single-GPU SFT step replays the decoder's layer stack from one CUDA graph, and AdamWBF16 steps many tensors per launch on Hopper"
+title: "A single-GPU SFT step replays the decoder from one CUDA graph, steps AdamWBF16 many tensors per launch with the gradient clip folded in, and reduces the loss in fp32 off the bf16 logits"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "On one H100 a Qwen3-4B SFT step at short sequences is bound by kernel launches: the GPU idles between the 36 layers' small kernels and the optimizer's 398 per-tensor launches. Two changes remove that. (1) GraphedDecoderCallback (halo/callbacks/graphed_decoder.py, halo/models/graphed_decoder.py) captures the decoder's layer stack (rotary, 36 layers, final norm) forward and backward as CUDA graphs at the first training step, through torch.cuda.make_graphed_callables, and replays them every later step; the embedding and the LM head and loss stay eager. It serves a step only when the rows are whole (attention mask all ones, positions 0..n-1, cu_seq_lens on row edges), the shape equals the captured one and the keywords are known; anything else (padding, packed documents, a new shape, eval, no-grad) runs the stock forward, and a refusal after capture releases the graph. It refuses at train begin under more than one device, gradient accumulation, torch.compile, gradient checkpointing, hooks, dropout, sliding windows or routed experts, and HALO_DECODER_GRAPH=0 turns it off. (2) AdamWBF16's multi-tensor fused launch, measured on Blackwell, now also runs on Hopper (SM90), so 256 bf16 tensors share one launch. Losses and every gradient are bitwise equal to eager in tests/gpu/models/test_graphed_decoder.py, and the kit's step-1 loss, loss band and batch digests match the base on every repeat."
+description: "On one H100 a Qwen3-4B SFT step is bound by kernel launches at short sequences and by memory passes the step does not need at long ones. Four changes remove them. (1) GraphedDecoderCallback (halo/callbacks/graphed_decoder.py, halo/models/graphed_decoder.py) captures the decoder's layer stack (rotary, 36 layers, final norm) forward and backward as CUDA graphs at the first training step and replays them every later step; a step that does not match the capture (padding, packed documents, a new shape, eval, no-grad) runs the stock forward, and it refuses at train begin under several devices, gradient accumulation, torch.compile, checkpointing, hooks, dropout, sliding windows or routed experts (HALO_DECODER_GRAPH=0 turns it off). (2) AdamWBF16's multi-tensor fused launch now also runs on Hopper, so 256 bf16 tensors share one launch. (3) The single-process gradient clip computes torch's own norm and coefficient and hands the coefficient to AdamWBF16, which scales each gradient as it reads it, removing the clip's separate read and write of every gradient. (4) transformers' causal-LM loss copies bf16 logits to fp32 before the cross-entropy, a [tokens, 151936] plane written, read and cast back; halo/kernels/token_cross_entropy.py reduces the bf16 logits in fp32 directly (online max and sum per row, losses summed in fp32) and writes the gradient in one pass, installed as transformers' ForCausalLM loss for half-precision CUDA logits only. The loss is bitwise equal to the fp32-copy path and the logits gradient within one bf16 rounding (tests/gpu/kernels/test_token_cross_entropy.py); graph against eager and the folded clip against torch's are bitwise equal (tests/gpu/models/test_graphed_decoder.py, tests/cpu/trainers/test_single_process_clip.py), and the kit's step-1 loss, loss band and batch digests match the base on every repeat."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -72,26 +72,25 @@ result:
   unit: tokens/s/GPU
   repeats: 3
   seed: 42
-  baseline: 14840.1
-  value: 16522.3
+  baseline: 14875.4
+  value: 17313.7
   conditions: 'reference row qwen3-4b-sft-1gpu (scripts/benchmarks/reference/rows.yaml), 100 steps, one discarded warm-up
-    launch per side, 3 interleaved repeats per side, base b33183caa566f75af85d7d9d71b53f28ac91bd47, gain 1.1134 (+11.34%):
-    the geometric mean of the speedups of the 7 points both sides fit, a point within noise counted as 1.0 (seq 1k, largest
-    batch that fits (12); seq 2k, largest batch that fits (6); seq 4k, largest batch that fits (3)). Not measured: seq 16k,
-    batch 1 does not fit on the base and head; seq 16k, largest batch that fits (1) does not fit on the base and head; seq
-    32k, batch 1 does not fit on the base and head; seq 32k, largest batch that fits (1) does not fit on the base and head.
-    Checks passed on every repeat: finite_loss, batch_digests, order, data, step1_loss, loss_band, loss_mean. Peak allocated
-    GiB, base/head: seq 1k, batch 1 31.5/31.6; seq 1k, largest batch that fits (12) 78.4/78.4; seq 2k, batch 1 31.8/31.6;
-    seq 2k, largest batch that fits (6) 78.4/78.4; seq 4k, batch 1 41.1/33.0; seq 4k, largest batch that fits (3) 78.4/78.4;
+    launch per side, 3 interleaved repeats per side, base b33183caa566f75af85d7d9d71b53f28ac91bd47, gain 1.1639 (+16.39%):
+    the geometric mean of the speedups of the 7 points both sides fit, a point within noise counted as 1.0 (none). Not measured:
+    seq 16k, batch 1 does not fit on the base and head; seq 16k, largest batch that fits (1) does not fit on the base and
+    head; seq 32k, batch 1 does not fit on the base and head; seq 32k, largest batch that fits (1) does not fit on the base
+    and head. Checks passed on every repeat: finite_loss, batch_digests, order, data, step1_loss, loss_band, loss_mean. Peak
+    allocated GiB, base/head: seq 1k, batch 1 31.5/31.6; seq 1k, largest batch that fits (12) 78.4/74.9; seq 2k, batch 1 31.8/31.6;
+    seq 2k, largest batch that fits (6) 78.4/74.9; seq 4k, batch 1 41.1/31.8; seq 4k, largest batch that fits (3) 78.4/74.9;
     seq 8k, batch 1 59.8/44.9; seq 8k, largest batch that fits (1) 59.8/44.9; seq 16k, batch 1 -/-; seq 16k, largest batch
     that fits (1) -/-; seq 32k, batch 1 -/-; seq 32k, largest batch that fits (1) -/-. Median seconds from launch to the end
-    of step 1, base/head: seq 1k, batch 1 36.0/32.9; seq 1k, largest batch that fits (12) 30.6/31.2; seq 2k, batch 1 31.3/31.7;
-    seq 2k, largest batch that fits (6) 30.9/31.5; seq 4k, batch 1 31.0/30.9; seq 4k, largest batch that fits (3) 29.8/32.0;
-    seq 8k, batch 1 33.1/34.4; seq 8k, largest batch that fits (1) 33.1/34.4; seq 16k, batch 1 -/-; seq 16k, largest batch
+    of step 1, base/head: seq 1k, batch 1 32.6/31.7; seq 1k, largest batch that fits (12) 32.6/33.0; seq 2k, batch 1 29.9/30.2;
+    seq 2k, largest batch that fits (6) 32.3/33.1; seq 4k, batch 1 31.6/35.9; seq 4k, largest batch that fits (3) 32.0/32.6;
+    seq 8k, batch 1 32.3/35.4; seq 8k, largest batch that fits (1) 32.3/35.4; seq 16k, batch 1 -/-; seq 16k, largest batch
     that fits (1) -/-; seq 32k, batch 1 -/-; seq 32k, largest batch that fits (1) -/-. Median seconds from launch to the start
-    of the measured window, base/head: seq 1k, batch 1 36.6/33.3; seq 1k, largest batch that fits (12) 33.1/33.7; seq 2k,
-    batch 1 32.0/32.2; seq 2k, largest batch that fits (6) 33.4/34.1; seq 4k, batch 1 32.1/32.0; seq 4k, largest batch that
-    fits (3) 32.7/34.7; seq 8k, batch 1 35.5/36.5; seq 8k, largest batch that fits (1) 35.5/36.5; seq 16k, batch 1 -/-; seq
+    of the measured window, base/head: seq 1k, batch 1 33.2/32.0; seq 1k, largest batch that fits (12) 35.1/35.5; seq 2k,
+    batch 1 30.6/30.7; seq 2k, largest batch that fits (6) 34.9/35.9; seq 4k, batch 1 32.7/36.9; seq 4k, largest batch that
+    fits (3) 34.8/35.2; seq 8k, batch 1 34.4/37.4; seq 8k, largest batch that fits (1) 34.4/37.4; seq 16k, batch 1 -/-; seq
     16k, largest batch that fits (1) -/-; seq 32k, batch 1 -/-; seq 32k, largest batch that fits (1) -/-. Step-1 gradient
     norm, the base''s median and range and the head''s median, printed and not judged: seq 1k, batch 1 49.8 (49.8 to 49.8)/49.8;
     seq 1k, largest batch that fits (12) 28.5 (28.5 to 28.5)/28.5; seq 2k, batch 1 40.2 (40.2 to 40.5)/40.2; seq 2k, largest
@@ -107,29 +106,29 @@ result:
     as the first base repeat.'
   points:
   - label: seq 1k, batch 1
-    baseline: 7001.1
-    value: 11494.1
+    baseline: 6932.1
+    value: 12718.0
   - label: seq 1k, largest batch that fits (12)
-    baseline: 20356.7
-    value: 20477.7
+    baseline: 20195.8
+    value: 21032.6
   - label: seq 2k, batch 1
-    baseline: 12111.2
-    value: 14991.0
+    baseline: 12769.7
+    value: 15970.8
   - label: seq 2k, largest batch that fits (6)
-    baseline: 19662.4
-    value: 19815.9
+    baseline: 19594.8
+    value: 20355.1
   - label: seq 4k, batch 1
-    baseline: 16059.0
-    value: 16581.0
+    baseline: 15944.5
+    value: 17169.5
   - label: seq 4k, largest batch that fits (3)
-    baseline: 18464.0
-    value: 18481.6
+    baseline: 18366.8
+    value: 19058.1
   - label: seq 8k, batch 1
-    baseline: 15751.6
-    value: 15919.0
+    baseline: 15710.6
+    value: 16389.9
   - label: seq 8k, largest batch that fits (1)
-    baseline: 15751.6
-    value: 15919.0
+    baseline: 15710.6
+    value: 16389.9
 optimization:
   # One of: data-processing | tokenization | sft-step-time | async-rl | weight-sync | other
   # A reference row gives it (README, "Measuring an optimization").
@@ -206,8 +205,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: ["competition/results/qwen3-4b-sft-1gpu/result.json", "competition/results/qwen3-4b-sft-1gpu/report.txt"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Measured at commit bc3a1408a92a of this branch; the later commits change tests, docs, competition/, the module docstring of halo/models/graphed_decoder.py, and how remove() binds the backbone before restoring its forward, with no change to what runs. Graph on against off on the same commit (HALO_DECODER_GRAPH=0), one H100, 2 rounds: 1k x 1 11,189 and 11,174 against 9,125 and 8,666 tokens/s; 2k x 1 14,287 and 14,214 against 12,788 and 13,710. In tests/cpu/models, callbacks, optimizers and conventions, every test that fails on this branch also fails on the base in the same image (multi-process harness tests that need local ports)."           # free form: anything else the judges should know
-limitations: "Helps where a step is launch-bound: the gain falls from 1.64x at 1k x 1 to 1.01x at 8k x 1. Each largest fitting batch holds 12,288 tokens, over the graph's 8,192-token bound, so it runs eagerly and is within noise. Single device, no gradient accumulation, dense decoders without sliding windows only; padded or packed batches and every shape other than the first run eagerly. The graph holds its own copy of the layer activations' pool, so peak memory at 1k x 1 is 0.1 GiB higher. Measured on H100 only."     # free form: where it does not help, what it costs, what you did not test
+notes: "Measured at commit 1b86a954 of this branch; the later commits change docs and competition/ only, with no change to what runs. The loss kernel on its own, same H100, 2 interleaved rounds against the commit before it: geometric mean 1.022 over the 7 points, losses equal. On a [12288, 151936] bf16 plane the loss's forward and backward take 6.6 ms against 24.0 ms. In tests/cpu/models, callbacks, optimizers, model_loading and conventions, every test that fails on this branch also fails on the base in the same image (multi-process harness tests that need local ports)."           # free form: anything else the judges should know
+limitations: "Largest where a step is launch-bound: 1.83x at 1k x 1, 1.04x at 8k x 1, and 1.038x to 1.041x at the largest fitting batches, which hold 12,288 tokens, over the graph's 8,192-token bound, so their decoder runs eagerly and only the optimizer and loss changes help there. Single device, no gradient accumulation, dense decoders without sliding windows only for the graph; padded or packed batches and every shape other than the first run eagerly. The loss kernel serves only bf16 or fp16 logits on CUDA; anything else takes transformers' function. Measured on H100 only."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
