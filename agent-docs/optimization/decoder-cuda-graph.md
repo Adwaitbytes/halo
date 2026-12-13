@@ -34,3 +34,16 @@ and every parameter gradient bitwise equal to the eager step's over fresh batche
 runs eagerly and frees the graph. The backward's gradient buffers become the parameters' `.grad`, which is why
 gradient accumulation is refused: a second micro-batch's replay would rewrite the first one's gradients. The graph
 adds no second copy of the gradients; the activations live in the graph's own memory pool between steps.
+
+## Measured
+
+Qwen3-4B on one H100, row `qwen3-4b-sft-1gpu`, the graph on against `HALO_DECODER_GRAPH=0` on the same commit, two
+rounds each:
+
+| Point | Graph on, tokens/s | Graph off, tokens/s |
+|---|---|---|
+| 1,024 × 1 | 11,189 and 11,174 | 9,125 and 8,666 |
+| 2,048 × 1 | 14,287 and 14,214 | 12,788 and 13,710 |
+
+The gain falls as a step's kernels grow. Each largest batch that fits holds 12,288 tokens, over the bound, so it runs
+eagerly.
