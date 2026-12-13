@@ -1,13 +1,7 @@
 """Replays a dense decoder's layer stack as one CUDA graph per direction where a training step is launch-bound.
 
-At a few thousand tokens a dense step's kernels finish faster than the host can issue them: Qwen3-4B launches over a
-thousand kernels a step across its 36 layers, and the GPU idles between them. A captured graph issues the whole stack's
-forward, and its backward, as one launch each. The token embedding, the head and the loss stay eager, so the graph's
-only input is the embedded batch and its only output is the normed last hidden state.
-
-The graph is captured at the first step that qualifies and replayed while a step matches it: same row shape, rows that
-are each one whole causal sequence (no padding, positions counting from zero), and no keyword the capture did not see.
-Any other step runs the original forward, so a run that never qualifies is unchanged."""
+The embedding, head and loss stay eager. A step runs the original forward unless it matches the captured one: same
+row shape, whole causal rows and no keyword the capture did not see (agent-docs/optimization/decoder-cuda-graph.md)."""
 
 from __future__ import annotations
 
@@ -107,7 +101,8 @@ class GraphedDecoder:
         backbone.forward = self._forward
 
     def remove(self) -> None:
-        self.backbone.forward = self.original
+        backbone = self.backbone
+        backbone.forward = self.original
         self._graphed = None
 
     @property
