@@ -122,6 +122,27 @@ class GradientClippingMixin:
 
         self.accelerator.clip_grad_norm_ = qlora_clip_grad_norm_
 
+    def _install_single_process_clip(self) -> None:
+        """Torch's own norm and coefficient, with the coefficient handed to :meth:`_grad_scale_deferring_optimizer`
+        rather than a ``_foreach_mul_`` pass over every gradient: the step matches torch's clip-then-step bit for bit.
+        A clip another path already installed, a loss scaler and any other optimizer keep the accelerator's clip."""
+        if "clip_grad_norm_" in vars(self.accelerator):
+            return
+        base_clip = self.accelerator.clip_grad_norm_
+
+        def clip_grad_norm_(parameters, max_norm, norm_type=2) -> torch.Tensor:
+            params = trainable_clip_params(parameters)
+            deferred = None
+            if is_clipping_enabled(max_norm) and self.accelerator.scaler is None:
+                deferred = self._grad_scale_deferring_optimizer(params)
+            if deferred is None:
+                return base_clip(params, max_norm, norm_type)
+            total_norm = torch.nn.utils.get_total_norm([p.grad for p in params if p.grad is not None], norm_type)
+            deferred.defer_grad_scale(torch.clamp(float(max_norm) / (total_norm + 1e-6), max=1.0))
+            return total_norm
+
+        self.accelerator.clip_grad_norm_ = clip_grad_norm_
+
     def _global_norm_clip(self, path: str, sync: Callable[[list], None], *, defer_to_optimizer: bool):
         """A ``clip_grad_norm_`` that runs ``sync``, then clips to the global L2 norm; with ``defer_to_optimizer`` the
         coefficient goes to :meth:`_grad_scale_deferring_optimizer` instead of a pass over the grads."""
