@@ -6,7 +6,7 @@
 - Model: Qwen/Qwen3-4B-Instruct-2507
 - Category (optimization tracks): sft-step-time
 - Reference row (optimization tracks): qwen3-4b-sft-1gpu
-- Best-use tracks: modal
+- Best-use tracks: modal, lovable
 - Team lead: @Adwaitbytes
 - Branch of the public fork that holds the final code: opt-hf
 
