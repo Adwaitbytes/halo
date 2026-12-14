@@ -198,7 +198,7 @@ trajectories:
 builds_on:
   - "a-qedaudit/halo, branch work, commit 0483a0b9a95e (https://github.com/a-qedaudit/halo/commit/0483a0b9a95e): first to capture fixed-shape Qwen3 decoder training on one GPU in a CUDA graph; our capture (layer stack only, lazy at the first training step, per-step refusals for padding, packing and shape changes, graph release) is our own code"
   - "Gogo2015/halo, branch opt-hf, commit 282d1e9f5a1f (https://github.com/Gogo2015/halo/commit/282d1e9f5a1f), tkharisov7/halo, branch work, commit 9d93559a9646 (https://github.com/tkharisov7/halo/commit/9d93559a9646) and valtteri-hashlist/halo, branch opt-gpt-oss, commit 892a26652877 (https://github.com/valtteri-hashlist/halo/commit/892a26652877): the idea of enabling AdamWBF16's multi-tensor launch on Hopper"
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://halo-benchmark-beacon.lovable.app/writeup/index.html"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
