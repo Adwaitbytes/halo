@@ -16,6 +16,7 @@ from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutpu
 from transformers.loss import loss_utils
 
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, chunked_token_sum, cross_entropy_sum, logit_chunk_rows
+from halo.kernels.token_cross_entropy import token_cross_entropy_sum
 from halo.models.head_transform import HeadTransform, resolve_head_transform, resolve_head_transform_spec
 from halo.models.introspection.config_access import get_config_field
 from halo.models.introspection.unwrapping import base_transformers_model
@@ -23,6 +24,7 @@ from halo.models.upstream.upstream_guard import resolve_cache_name, takes_legacy
 
 # Captured before any patch so the CPU / unsupported-kwarg fallback below cannot recurse.
 _TORCH_CROSS_ENTROPY = F.cross_entropy
+_TRANSFORMERS_CAUSAL_LM_LOSS = loss_utils.ForCausalLMLoss
 
 
 @functools.lru_cache(maxsize=1)
@@ -87,9 +89,38 @@ _LOSS_UTILS_NN = _AttributeOverride(
 )
 
 
+def causal_lm_loss(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    vocab_size: int,
+    num_items_in_batch: torch.Tensor | int | None = None,
+    ignore_index: int = LABEL_IGNORE_INDEX,
+    shift_labels: torch.Tensor | None = None,
+    **kwargs,
+) -> torch.Tensor:
+    """transformers' ``ForCausalLMLoss`` for half-precision CUDA logits, reduced in fp32 off the logits themselves:
+    the fp32 copy it makes first is written, read and cast back at several times the loss's own traffic. Any other
+    logits take transformers' function."""
+    if not logits.is_cuda or logits.dtype not in (torch.bfloat16, torch.float16):
+        return _TRANSFORMERS_CAUSAL_LM_LOSS(
+            logits, labels, vocab_size, num_items_in_batch, ignore_index, shift_labels, **kwargs
+        )
+    if shift_labels is None:
+        shift_labels = F.pad(labels, (0, 1), value=ignore_index)[..., 1:]
+    targets = shift_labels.reshape(-1).to(logits.device)
+    loss = token_cross_entropy_sum(logits.view(-1, vocab_size), targets, ignore_index)
+    if num_items_in_batch is None:
+        return loss / (targets != ignore_index).sum()
+    if torch.is_tensor(num_items_in_batch):
+        num_items_in_batch = num_items_in_batch.to(loss.device)
+    return loss / num_items_in_batch
+
+
 def patch_loss_utils_cross_entropy() -> None:
-    """Route ``transformers.loss.loss_utils``' cross-entropy through Liger. Idempotent."""
+    """Route ``transformers.loss.loss_utils``' cross-entropy through Liger, and its causal-LM loss through
+    :func:`causal_lm_loss`. Idempotent."""
     loss_utils.nn = _LOSS_UTILS_NN
+    loss_utils.LOSS_MAPPING["ForCausalLM"] = causal_lm_loss
 
 
 def _resolve_fused_scoring(model: nn.Module, skip_logits: bool | None, has_labels: bool) -> tuple[bool, HeadTransform]:

@@ -14,6 +14,7 @@ from transformers.loss import loss_utils
 import halo.model_loading.liger.cross_entropy as ce_module
 from halo.model_loading.liger.cross_entropy import (
     _TORCH_CROSS_ENTROPY,
+    causal_lm_loss,
     liger_cross_entropy,
     patch_loss_utils_cross_entropy,
 )
@@ -23,10 +24,11 @@ from tests.common.repo import probe_findings
 
 @pytest.fixture
 def patched():
-    original = loss_utils.nn
+    original, original_loss = loss_utils.nn, loss_utils.LOSS_MAPPING["ForCausalLM"]
     patch_loss_utils_cross_entropy()
     yield
     loss_utils.nn = original
+    loss_utils.LOSS_MAPPING["ForCausalLM"] = original_loss
 
 
 def test_process_wide_cross_entropy_is_untouched(patched):
@@ -72,6 +74,19 @@ def test_a_later_writer_cannot_shadow_the_override(patched):
         )
     finally:
         torch.nn.functional.cross_entropy = _TORCH_CROSS_ENTROPY
+
+
+def test_causal_lm_loss_is_installed_and_matches_transformers_off_cuda(patched):
+    """Every causal LM resolves its loss through ``LOSS_MAPPING``; off CUDA the replacement is transformers' own."""
+    assert loss_utils.LOSS_MAPPING["ForCausalLM"] is causal_lm_loss
+    logits = torch.randn(2, 6, 11).bfloat16()
+    labels = torch.randint(0, 11, (2, 6))
+    labels[0, :2] = -100
+    for num_items in (None, torch.tensor(7)):
+        assert torch.equal(
+            causal_lm_loss(logits, labels, vocab_size=11, num_items_in_batch=num_items),
+            ce_module._TRANSFORMERS_CAUSAL_LM_LOSS(logits, labels, vocab_size=11, num_items_in_batch=num_items),
+        )
 
 
 def test_patch_is_idempotent(patched):

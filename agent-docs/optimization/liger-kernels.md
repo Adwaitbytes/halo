@@ -91,6 +91,15 @@ Cross-entropy is scoped, not process-wide, for every family. Halo's CE patch ove
 3-D or soft-target caller untouched. The classification trainer's focal loss calls `F.cross_entropy` twice on
 one logits tensor, which Liger's in-place kernel would corrupt.
 
+The same patch replaces `LOSS_MAPPING["ForCausalLM"]` with `causal_lm_loss`, which every causal LM's
+`loss_function` resolves to. transformers' version first copies bf16 or fp16 logits to fp32, a `[tokens, vocab]`
+plane written, reduced and cast back at several times the loss's own traffic. On CUDA half-precision logits
+`causal_lm_loss` reduces them in fp32 inside `halo/kernels/token_cross_entropy.py` instead: one logsumexp pass
+forward, one gradient pass backward, the logits left unchanged for the metrics that read them after the loss. The
+loss matches the fp32-copy path to the bit and the logits gradient within one bf16 rounding
+(`tests/gpu/kernels/test_token_cross_entropy.py`). On Qwen3-4B's `[12288, 151936]` plane on one H100 the forward
+and backward take 6.6 ms against 24.0 ms; any other logits take transformers' function.
+
 Upstream Liger's own appliers install CE by rebinding `F.cross_entropy` globally, so the dispatch never
 asks them for it: an upstream-resolved family is applied with `cross_entropy=False` and gets the scoped
 patch instead, and a delegating spec withholds the flag from upstream the same way. The effective config

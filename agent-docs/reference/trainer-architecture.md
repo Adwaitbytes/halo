@@ -362,6 +362,11 @@ The TP clip, and the EP clip under any other optimizer, scale every local gradie
 in place (`scale_shards_to_max_norm_`). Under EP with AdamWBF16 stepping exactly the clipped parameters
 that hold gradients, the EP clip hands the coefficient to the optimizer instead (`defer_grad_scale`),
 which multiplies it into each gradient inside its fused step; the gradients stay unscaled until then.
+A single process with no parallel mode installs `_install_single_process_clip`: it keeps torch's own norm and
+coefficient (`torch.nn.utils.get_total_norm`, then `clamp(max_norm / (norm + 1e-6), max=1)`) and hands that
+coefficient to AdamWBF16 the same way, so the step matches torch's clip-then-step bit for bit without the pass over
+every gradient. Another optimizer, a loss scaler, disabled clipping or a clip another path installed keeps the
+accelerator's own clip.
 
 ## Optimizer construction
 
